@@ -164,7 +164,8 @@ class UnitDefinitionsTests(unittest.TestCase):
     @parameterized.expand([
         ("L/h", "L/h"),
         ("L.h-1", "L/h"),
-        ("DAY", "d")
+        ("DAY", "d"),
+        ("CentiM2_PER_KiloGM", "cm^2/kg")
     ])
     def test_create_unit_string(self, unit_str, expected_unit_str):
         unit_definition = get_unit_definition(unit_str)
