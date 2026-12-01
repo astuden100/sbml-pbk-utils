@@ -1,17 +1,19 @@
 id: lifetime
 label: lifetime
 model_instances:
-  - id: simple
-    label: simple
-    model_path: tests/resources/models/simple/simple.annotated.sbml
+  - id: simple_oral
+    label: simple oral
+    model_path: tests/resources/models/simple_oral/simple_oral.annotated.sbml
     target_mappings:
       AGut: AGut
       ABlood: ABlood
       CBlood: '[ABlood]'
       CLiver: '[ALiver]'
+      BWFixed: BW
       AgeRef: ~
       BWRef: ~
       Age: ~
+      AgeInit: ~
   - id: lifetime
     label: lifetime
     model_path: tests/resources/models/simple_lifetime/simple_lifetime.annotated.sbml
@@ -21,7 +23,7 @@ model_instances:
       ABlood: ABlood
       CBlood: '[ABlood]'
       CLiver: '[ALiver]'
-      BW: ~
+      BWFixed: ~
 
 scenarios:
   - id: oral_repeated
@@ -31,9 +33,9 @@ scenarios:
     duration: 10000
     evaluation_resolution: 1
     parameters:
-        Age: 2
+        AgeInit: 2
         AgeRef: 10
-        BW: 3
+        BWFixed: 40
         BWRef: 50
     dosing_events:
       - type: repeated_bolus

@@ -9,6 +9,7 @@ from tests.conf import TEST_MODELS_PATH
 from sbmlpbkutils.simulation.definitions import (
     DosingEvent,
     EventSpec,
+    InitialState,
     ModelInstance,
     Output,
     Scenario,
@@ -323,10 +324,10 @@ class RunScenarioCustomOutputTests(unittest.TestCase):
 
     def _run(self, target_mappings, outputs, compute_stats=False):
         instance = ModelInstance(
-            id="simple",
-            label="simple",
-            model_path=os.path.join(TEST_MODELS_PATH, "simple", "simple.annotated.sbml"),
-            param_file=os.path.join(TEST_MODELS_PATH, "simple", "simple.params.csv"),
+            id="simple_oral",
+            label="simple_oral",
+            model_path=os.path.join(TEST_MODELS_PATH, "simple_oral", "simple_oral.annotated.sbml"),
+            param_file=os.path.join(TEST_MODELS_PATH, "simple_oral", "simple_oral.params.csv"),
             target_mappings=target_mappings,
         )
         scenario = Scenario(
@@ -412,6 +413,121 @@ class RunScenarioCustomOutputTests(unittest.TestCase):
         results, _ = self._run({"Skipped": None}, ["ABlood", "Skipped"])
         self.assertIn("ABlood", results.columns)
         self.assertNotIn("Skipped", results.columns)
+
+
+class ScenarioInitialStateTests(unittest.TestCase):
+
+    def test_initial_amount_is_first_output_value(self):
+        initial_amount = 100.0
+        instance = ModelInstance(
+            id="simple_oral",
+            label="simple_oral",
+            model_path=os.path.join(TEST_MODELS_PATH, "simple_oral", "simple_oral.annotated.sbml"),
+            param_file=os.path.join(TEST_MODELS_PATH, "simple_oral", "simple_oral.params.csv"),
+        )
+        scenario = Scenario(
+            id="initial_state",
+            label="initial state",
+            duration=1,
+            evaluation_resolution=4,
+            initial_states=[InitialState(target="ALiver", amount=initial_amount)],
+            parameters=None,
+            dosing_events=None,
+            outputs=[Output(id="ALiver", output="ALiver")],
+            reference_data=None,
+            time_unit=TimeUnit.DAY,
+            amount_unit=AmountUnit.MICROGRAMS,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = os.path.join(tmp, "out.csv")
+            run_scenario(instance, scenario, out_file, True, logging.getLogger())
+            results = pd.read_csv(out_file)
+
+        self.assertAlmostEqual(results["ALiver"].iloc[0], initial_amount)
+
+
+class ScenarioDosingTests(unittest.TestCase):
+
+    def test_single_bolus_uses_scenario_body_weight_adjustment(self):
+        body_weight = 85.0
+        dose_amount = 2.5
+        dose_time = 0.5
+        instance = ModelInstance(
+            id="simple_oral",
+            label="simple_oral",
+            model_path=os.path.join(TEST_MODELS_PATH, "simple_oral", "simple_oral.annotated.sbml"),
+            param_file=os.path.join(TEST_MODELS_PATH, "simple_oral", "simple_oral.params.csv"),
+        )
+        scenario = Scenario(
+            id="adjusted_bolus",
+            label="adjusted bolus",
+            duration=1,
+            evaluation_resolution=4,
+            initial_states=None,
+            parameters={"BW": body_weight},
+            dosing_events=[
+                DosingEvent(
+                    type="single_bolus",
+                    target="AGut",
+                    amount=dose_amount,
+                    time=dose_time,
+                    adjustment="BW",
+                )
+            ],
+            outputs=[Output(id="AGut", output="AGut")],
+            reference_data=None,
+            time_unit=TimeUnit.DAY,
+            amount_unit=AmountUnit.MICROGRAMS,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = os.path.join(tmp, "out.csv")
+            run_scenario(instance, scenario, out_file, True, logging.getLogger())
+            results = pd.read_csv(out_file)
+
+        amount_at_dosing = results.loc[results["time"] == dose_time, "AGut"].iloc[0]
+        self.assertAlmostEqual(amount_at_dosing, body_weight * dose_amount)
+
+
+class SimpleLifetimeSimulationTests(unittest.TestCase):
+
+    def test_bw_at_reference_age_equals_reference_bw(self):
+        age_start, age_ref, bw_ref = 2.0, 12.0, 40.0
+        instance = ModelInstance(
+            id="lifetime",
+            label="lifetime",
+            model_path=os.path.join(
+                TEST_MODELS_PATH, "simple_lifetime", "simple_lifetime.annotated.sbml"
+            ),
+            param_file=os.path.join(
+                TEST_MODELS_PATH, "simple_lifetime", "simple_lifetime.params.csv"
+            )
+        )
+        scenario = Scenario(
+            id="lifetime",
+            label="lifetime",
+            duration=(age_ref - age_start) * 365.25,
+            evaluation_resolution=365,
+            initial_states=None,
+            parameters={
+                "AgeInit": age_start,
+                "AgeRef": age_ref,
+                "BWRef": bw_ref
+            },
+            dosing_events=[
+                DosingEvent(type="single_bolus", target="AGut", amount=1.0, time=0.0)
+            ],
+            outputs=[Output(id="Age", output="Age"), Output(id="BW", output="BW")],
+            reference_data=None,
+            time_unit=TimeUnit.DAY,
+            amount_unit=AmountUnit.MICROGRAMS,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = os.path.join(tmp, "out.csv")
+            run_scenario(instance, scenario, out_file, True, logging.getLogger())
+            results = pd.read_csv(out_file)
+
+        self.assertAlmostEqual(results["Age"].iloc[-1], age_ref, places=3)
+        self.assertAlmostEqual(results["BW"].iloc[-1], bw_ref, places=3)
 
 
 class EventSpecDataclassTests(unittest.TestCase):

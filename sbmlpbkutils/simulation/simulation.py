@@ -13,7 +13,7 @@ import libsbml as ls
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import tellurium as te
+import roadrunner as rr
 import yaml
 
 from .units import (
@@ -213,7 +213,7 @@ def run_config(
     for scenario in config.scenarios:
         for instance in config.model_instances:
             # Simulation output csv file
-            logger.info("Running scenario %s for instance %s", scenario.id, instance.id)
+            logger.info("Running scenario [%s] for instance [%s]", scenario.id, instance.id)
             out_file = os.path.join(out_path, f"{scenario.id}_{instance.id}.csv")
             run_scenario(
                 instance,
@@ -283,23 +283,24 @@ def run_scenario(
     sampled deterministically from that seed.
 
     When ``scenario.n_simulations > 1`` the simulation is run multiple
-    times with fresh samples from distribution-based parameters.  The
+    times with fresh samples from distribution-based parameters. The
     output CSV contains an ``iteration`` column.
     """
     # Skip if output already available and no forced recalculation
     if os.path.exists(out_file) and not force_recompute:
-        logger.info("Skipping scenario %s: results already available", scenario.id)
+        logger.info("Skipping scenario [%s]: results already available", scenario.id)
         return
 
     # Load the model
     sbml_file = instance.model_path
     ls_document = ls.readSBML(sbml_file)
     ls_model = ls_document.getModel()
-    rr_model = te.loadSBMLModel(sbml_file)
+    rr_model = rr.RoadRunner(sbml_file)
 
     # Simulation time and amount unit alignment
     time_unit_multiplier = get_model_time_unit_alignment_factor(ls_model, scenario.time_unit)
     amount_unit_multiplier = get_amount_unit_alignment_factor(ls_model, scenario.amount_unit, scenario.molar_mass)
+
 
     if scenario.start_steady_state is not None:
         logger.info("- Seting steady state")
@@ -346,6 +347,8 @@ def run_scenario(
 #reset to old parameter values
         rr_model.model.setGlobalParameterValues(idx,oldValsIdx)
         
+    # Flag to regenerate model
+    regenerate = False
 
     # Set initial amounts according to scenario (persists through reset)
     if scenario.initial_states is not None:
@@ -356,7 +359,7 @@ def run_scenario(
                 else item.target
             )
             amount = amount_unit_multiplier * item.amount
-            logger.info(f"- Initial amount in {target}: {amount}")
+            logger.debug(f"- Initial amount in {target}: {amount}")
             rr_model.setInitAmount(target, amount)
 
     # If the scenario has dosing event definitions (set once, persist through reset)
@@ -377,7 +380,9 @@ def run_scenario(
             eid = f"ev_{event_count}"
             rr_model.addEvent(eid, False, ev.trigger, False)
             rr_model.addEventAssignment(eid, ev.target, ev.assignment, False)
-        rr_model.regenerateModel(True, True)
+
+        # Set flag to regenerate model
+        regenerate = True
 
     # Define the output selections. Mapped expressions that are not a plain
     # symbol (e.g. 'ABlood + ALiver') are added to the model as assignment rules.
@@ -391,20 +396,29 @@ def run_scenario(
                 output_selections.append(mapped)
             else:
                 rr_model.addParameter(output.id, 0.0, False)
-                rr_model.addAssignmentRule(output.id, mapped, True)
+                rr_model.addAssignmentRule(output.id, mapped, False)
                 output_selections.append(output.id)
+                # Set flag to regenerate model
+                regenerate = True
         else:
             output_selections.append(output.id)
+
+    # If required, regenerate model
+    if regenerate:
+        rr_model.regenerateModel(True, False)
+
+    rr_model.resetAll()
+
     selections = ['time'] + output_selections
 
     # Determine duration and steps
     duration = int(scenario.duration * time_unit_multiplier)
     evaluation_steps = int(scenario.evaluation_resolution * duration / time_unit_multiplier) + 1
 
-    logger.info("- Time unit multiplier: %s", time_unit_multiplier)
-    logger.info("- Amount unit multiplier: %s", amount_unit_multiplier)
-    logger.info("- Duration: %s", duration)
-    logger.info("- Steps: %s", evaluation_steps)
+    logger.debug("- Time unit multiplier: %s", time_unit_multiplier)
+    logger.debug("- Amount unit multiplier: %s", amount_unit_multiplier)
+    logger.debug("- Duration: %s", duration)
+    logger.debug("- Steps: %s", evaluation_steps)
 
     n_sim = scenario.n_simulations
     use_stochastic = scenario.use_distributions and n_sim > 1
@@ -423,6 +437,7 @@ def run_scenario(
                 sample_distributions=use_stochastic,
                 rng=rng,
             )
+            rr_model.resetAll()
 
         # Apply scenario parameters
         if scenario.parameters:
@@ -445,7 +460,11 @@ def run_scenario(
                         continue
                 else:
                     target = param
-                rr_model[target] = value
+
+                # Set initial value of the parameter
+                rr_model.model.setValue(f'init({target})', value)
+                #rr_model[target] = value
+            rr_model.resetAll()
 
         # Simulate
         results = rr_model.simulate(0, duration, evaluation_steps, selections)
@@ -479,7 +498,7 @@ def run_scenario(
         stats_df = compute_statistics(result_df, output_selections)
         stats_file = out_file.replace('.csv', '_stats.csv')
         stats_df.to_csv(stats_file, index=False)
-        logger.info("Statistics saved to %s", stats_file)
+        logger.info("Statistics saved to [%s]", stats_file)
 
 def _resolve_output_mapping(target_mappings: Dict[str, str | None] | None, output_id: str) -> str | None:
     """Resolve output ID through target mappings, returning None if mapped to None."""
@@ -489,7 +508,7 @@ def _resolve_output_mapping(target_mappings: Dict[str, str | None] | None, outpu
     return output_id
 
 
-def load_parametrisation(model, filename, sample_distributions=False, rng=None):
+def load_parametrisation(model: rr.RoadRunner, filename, sample_distributions=False, rng=None):
     """Load parameter values from a CSV file into a roadrunner model.
 
     The CSV is expected to have columns ``Parameter`` and ``Value``.
@@ -518,7 +537,8 @@ def load_parametrisation(model, filename, sample_distributions=False, rng=None):
             value = _sample_parameter(dist_spec, rng)
         else:
             value = float(row["Value"])
-        model[param_name] = value
+        model.model.setValue(f'init({param_name})', value)
+        #model[param_name] = value
 
 def compute_statistics(
     df: pd.DataFrame,
@@ -679,10 +699,12 @@ def plot_scenario_results(
                     ref_id = item.mappings[output.id]
 
                     # Get instance scenario output file
-                    reference_df = pd.read_csv(item.file_path, skipinitialspace=True)
+                    reference_df = pd.read_csv(
+                        item.file_path, skipinitialspace=True, dtype=np.float64
+                    )
 
                     # Extract time and output variable from output
-                    times = reference_df['time'].apply(lambda v: v / time_unit_multiplier)
+                    times = reference_df['time'] / time_unit_multiplier
                     values = reference_df[ref_id].to_numpy(dtype=float)
 
                     if item.series_type == SeriesType.CHECKPOINTS:
@@ -805,11 +827,15 @@ def plot_scenario_differences(
         # For each reference item, compute stats and plot reference points
         diffs_rows = []
         for r_idx, (item, series_id) in enumerate(ref_items):
-            reference_df = pd.read_csv(item.file_path, skipinitialspace=True)
+            reference_df = pd.read_csv(
+                item.file_path, skipinitialspace=True, dtype=np.float64
+            )
 
             # Align times using same approach as existing plotting
             time_unit_multiplier = get_time_unit_alignment_factor(item.time_unit, scenario.time_unit)
-            ref_times = reference_df['time'].apply(lambda v: v / time_unit_multiplier).to_numpy(dtype=float)
+            ref_times = (
+                reference_df['time'] / time_unit_multiplier
+            ).to_numpy(dtype=float)
 
             # Get reference series values
             ref_values = reference_df[series_id].to_numpy(dtype=float)
